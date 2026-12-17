@@ -97,17 +97,23 @@ function sellOrder(symbol: string, qty: bigint): OrderInput {
   return { side: 'sell', symbol, qty, max_slippage_bps: SLIPPAGE_BPS };
 }
 
-// Spend cash evenly across the symbols entering, capped per symbol by the weight cap the
-// harness enforces, and drop dust the market would reject anyway.
+// No single symbol may absorb more than 35% of the reply's cash, even when it is the only
+// entry: spreading entries keeps one bad fill from deciding the whole window.
+const MAX_CASH_PER_BUY_BPS = 3500n;
+
+// Spend cash evenly across the symbols entering, capped per symbol by that 35% cash limit and
+// by the weight cap the harness enforces, and drop dust the market would reject anyway.
 function sizeBuys(state: BarsState, symbols: string[]): OrderInput[] {
   const entering = symbols.filter((s) => !state.positions.has(s) && state.close(s) !== null);
   if (entering.length === 0 || state.cash <= 0n) return [];
   const slice = state.cash / BigInt(entering.length);
+  const cashCap = (state.cash * MAX_CASH_PER_BUY_BPS) / 10_000n;
   const minNotional = BigInt(state.hello.fees.min_notional_quote_units);
   const orders: OrderInput[] = [];
   for (const symbol of entering) {
     const room = state.weightRoom(symbol);
-    const amount = slice < room ? slice : room;
+    let amount = slice < room ? slice : room;
+    if (amount > cashCap) amount = cashCap;
     if (amount <= 0n || amount < minNotional) continue;
     orders.push(buyOrder(symbol, amount));
     lastBoughtSeq.set(symbol, state.seq);
